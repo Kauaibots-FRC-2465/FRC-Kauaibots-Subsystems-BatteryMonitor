@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BatteryMonitor Subsystem - Student Guide</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 860px;
+      margin: 2rem auto;
+      padding: 0 1.5rem 4rem;
+      color: #1a1a1a;
+      line-height: 1.7;
+      font-size: 16px;
+    }
+    h1 { border-bottom: 3px solid #0066cc; padding-bottom: .5rem; font-size: 2rem; }
+    h2 { border-bottom: 1px solid #ccc; padding-bottom: .25rem; margin-top: 2.5rem; font-size: 1.4rem; color: #003d7a; }
+    h3 { margin-top: 1.6rem; font-size: 1.1rem; color: #222; }
+    p  { margin: .6rem 0 .9rem; }
+    code {
+      background: #f0f0f0;
+      border: 1px solid #d0d0d0;
+      border-radius: 3px;
+      padding: 1px 6px;
+      font-size: .9em;
+      font-family: "Consolas", "Menlo", monospace;
+    }
+    pre {
+      background: #f8f8f8;
+      border: 1px solid #d8d8d8;
+      border-radius: 6px;
+      padding: 1rem 1.2rem;
+      overflow-x: auto;
+      line-height: 1.5;
+    }
+    pre code { background: none; border: none; padding: 0; font-size: .88em; }
+    table { border-collapse: collapse; width: 100%; margin: .8rem 0 1rem; }
+    th, td { border: 1px solid #ccc; padding: .55rem .85rem; text-align: left; vertical-align: top; }
+    th { background: #e8eef5; font-weight: 600; }
+    tr:nth-child(even) td { background: #fafafa; }
+    .callout {
+      border-radius: 4px;
+      padding: .75rem 1.1rem;
+      margin: 1.1rem 0;
+    }
+    .callout-warn  { background: #fffbdd; border-left: 4px solid #e6b800; }
+    .callout-tip   { background: #e8f4e8; border-left: 4px solid #2e8b57; }
+    .callout-info  { background: #e8f0fb; border-left: 4px solid #0066cc; }
+    .callout strong { display: block; margin-bottom: .2rem; }
+    .step-list { padding-left: 1.4rem; }
+    .step-list > li { margin-bottom: .7rem; }
+    a { color: #0055aa; }
+    a:hover { color: #003377; }
+    .toc { background: #f8f8f8; border: 1px solid #ddd; border-radius: 6px; padding: .8rem 1.2rem; display: inline-block; min-width: 260px; }
+    .toc ul { margin: 0; padding-left: 1.2rem; }
+    .toc li { margin: .3rem 0; }
+    .diagram {
+      background: #f4f4f4;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      padding: .8rem 1rem;
+      font-family: monospace;
+      font-size: .88em;
+      line-height: 1.4;
+      white-space: pre;
+      overflow-x: auto;
+    }
+    .label { font-size: .85em; color: #555; font-style: italic; }
+  </style>
+</head>
+<body>
+
+<h1>BatteryMonitor Subsystem</h1>
+
+<p>
+  This subsystem watches the robot battery over time and drives a warning
+  output on a RoboRIO DIO pin when the battery is getting weak. It also
+  publishes battery current and an average internal resistance estimate to
+  NetworkTables so students can see battery health on dashboards.
+</p>
+
+<div class="toc">
+  <strong>Contents</strong>
+  <ul>
+    <li><a href="#how-it-works">How It Works (Big Picture)</a></li>
+    <li><a href="#hardware">Hardware and Wiring</a></li>
+    <li><a href="#gradle">Adding the Library to Your Robot Project</a></li>
+    <li><a href="#api">Using the Subsystem in Java</a></li>
+    <li><a href="#alarm-patterns">What the Alarm Patterns Mean</a></li>
+    <li><a href="#examples">Full Examples</a></li>
+    <li><a href="#yearly">Updating for a New Season</a></li>
+  </ul>
+</div>
+
+<h2 id="how-it-works">How It Works (Big Picture)</h2>
+
+<p>Here is the flow from the battery to the warning buzzer:</p>
+
+<div class="diagram">  Robot battery + power distribution hub
+        |
+        |  WPILib reads battery voltage and total robot current
+        v
+  BatteryMonitorSubsystem
+    - remembers the best "resting" battery voltage seen at low current
+    - estimates average internal resistance during high-current samples
+    - decides whether to stay quiet, chirp, or chirp continuously
+        |
+        |  DigitalOutput on a RoboRIO DIO pin
+        v
+  Buzzer / indicator circuit
+        |
+        v
+  Students hear or see that the battery should be changed</div>
+
+<p>
+  The key idea is that this subsystem does <strong>not</strong> judge the
+  battery from one momentary voltage dip during acceleration. Instead, it
+  tracks an <strong>effective battery voltage</strong>: the last good
+  low-current reading, with a little hysteresis so noise does not cause the
+  number to jump around.
+</p>
+
+<p>
+  That means the alarm is trying to answer a student-friendly question:
+  "When the robot settles down for a moment, does this battery still look
+  healthy enough to start another match?"
+</p>
+
+<h2 id="hardware">Hardware and Wiring</h2>
+
+<p>
+  This subsystem expects two pieces of hardware to already exist on the robot:
+</p>
+
+<table>
+  <tr><th>Hardware</th><th>Why it matters</th></tr>
+  <tr>
+    <td>Power distribution module on CAN (PDH or PDP)</td>
+    <td>The subsystem reads total robot current from WPILib so it can separate
+        low-current "resting" voltage samples from heavy-load samples.</td>
+  </tr>
+  <tr>
+    <td>Alarm output connected to a RoboRIO DIO pin</td>
+    <td>The subsystem drives this pin high and low to create the warning
+        pattern.</td>
+  </tr>
+</table>
+
+<div class="callout callout-warn">
+  <strong>The DIO pin is a logic signal, not a power output</strong>
+  Treat the RoboRIO DIO line as a control signal. If your buzzer or indicator
+  needs more current than a DIO pin should supply directly, use a transistor,
+  relay module, or another proper driver circuit.
+</div>
+
+<p>
+  The default example in this library assumes:
+</p>
+<pre><code>DIO channel: 0
+Power distribution CAN ID: 13
+Power distribution type: REV PDH</code></pre>
+
+<p>
+  If your robot uses different hardware, change those values in
+  the constants near the top of <code>BatteryMonitorSubsystem.java</code>.
+</p>
+
+<h3>Default NetworkTables topics</h3>
+<table>
+  <tr><th>Topic</th><th>What it contains</th></tr>
+  <tr>
+    <td><code>/Tuning/BatteryCurrentAmps</code></td>
+    <td>The latest sampled total robot current from the power distribution
+        module.</td>
+  </tr>
+  <tr>
+    <td><code>/Tuning/BatteryAverageInternalResistanceOhms</code></td>
+    <td>The running average of voltage drop divided by current during
+        high-current samples.</td>
+  </tr>
+</table>
+
+<h2 id="gradle">Adding the Library to Your Robot Project</h2>
+
+<p>
+  The BatteryMonitor library lives in its own folder alongside the Robot
+  project. Like WLED, it is intended to be consumed through a
+  <em>composite build</em>. Gradle compiles the library from source together
+  with your robot code, so students do not have to manually publish or copy
+  jar files.
+</p>
+
+<h3>Expected folder layout</h3>
+<div class="diagram">YourRepo/
+|-- Robot/                    <- your WPILib robot project
+`-- Subsystems/
+    `-- BatteryMonitor/       <- this library</div>
+
+<h3>Step 1 - Edit <code>settings.gradle</code> in the Robot project</h3>
+<p>
+  Open <code>Robot/settings.gradle</code> and add the following block
+  anywhere <em>after</em> the <code>pluginManagement { ... }</code> section:
+</p>
+<pre><code>includeBuild("../Subsystems/BatteryMonitor") {
+    dependencySubstitution {
+        substitute(module("frc.kauaibots.subsystems:batterymonitor")).using(project(":"))
+    }
+}</code></pre>
+
+<h3>Step 2 - Add the dependency in <code>build.gradle</code></h3>
+<p>
+  Open <code>Robot/build.gradle</code> and add this line inside the
+  <code>dependencies { }</code> block:
+</p>
+<pre><code>implementation 'frc.kauaibots.subsystems:batterymonitor'</code></pre>
+
+<h3>Step 3 - Make the Robot jar depend on the BatteryMonitor jar</h3>
+<p>
+  Still in <code>Robot/build.gradle</code>, add this line inside the
+  <code>jar { }</code> block:
+</p>
+<pre><code>dependsOn gradle.includedBuild("BatteryMonitor").task(":jar")</code></pre>
+
+<h3>What the relevant parts of your files should look like</h3>
+<p><strong>settings.gradle</strong> (relevant addition shown):</p>
+<pre><code>// ... the pluginManagement block is above this ...
+
+includeBuild("../Subsystems/BatteryMonitor") {
+    dependencySubstitution {
+        substitute(module("frc.kauaibots.subsystems:batterymonitor")).using(project(":"))
+    }
+}</code></pre>
+
+<p><strong>build.gradle</strong> (relevant additions shown with comments):</p>
+<pre><code>dependencies {
+    implementation wpi.java.deps.wpilib()
+    implementation wpi.java.vendor.java()
+    implementation 'frc.kauaibots.subsystems:batterymonitor'  // <- ADD THIS LINE
+    // ... your other dependencies ...
+}
+
+jar {
+    dependsOn gradle.includedBuild("BatteryMonitor").task(":jar")  // <- ADD THIS LINE
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    // ... rest of the jar block ...
+}</code></pre>
+
+<div class="callout callout-tip">
+  <strong>How to verify it worked</strong>
+  After saving both files, open a terminal in the Robot project folder and run
+  <code>./gradlew compileJava</code>. If the build succeeds without errors,
+  Gradle found and compiled the BatteryMonitor library correctly.
+</div>
+
+<h2 id="api">Using the Subsystem in Java</h2>
+
+<h3>Step 1 - Create the subsystem in <code>RobotContainer</code></h3>
+<pre><code>import frc.kauaibots.subsystems.batterymonitor.BatteryMonitorSubsystem;
+
+public class RobotContainer {
+    private final BatteryMonitorSubsystem batteryMonitor =
+        new BatteryMonitorSubsystem();
+
+    public RobotContainer() {
+        configureBindings();
+    }
+}</code></pre>
+
+<p>
+  That is enough for the subsystem to start working. Because it is a normal
+  WPILib subsystem, its <code>periodic()</code> method runs automatically once
+  the robot code is running.
+</p>
+
+<h3>Step 2 - Change the built-in constants if your hardware is different</h3>
+<p>
+  This library keeps the same simple shape as the original class. The default
+  values live as constants near the top of <code>BatteryMonitorSubsystem.java</code>:
+</p>
+
+<pre><code>private static final int LOW_BATTERY_DIO_CHANNEL = 0;
+private static final int POWER_DISTRIBUTION_CAN_ID = 13;
+private static final PowerDistribution.ModuleType POWER_DISTRIBUTION_MODULE_TYPE =
+    PowerDistribution.ModuleType.kRev;
+private static final double LOW_BATTERY_THRESHOLD_VOLTS = 12.3;
+private static final double CONTINUOUS_ALARM_THRESHOLD_VOLTS = 11.9;</code></pre>
+
+<p>
+  If your buzzer is on a different DIO channel, your PDH/PDP uses a different
+  CAN ID, or your team wants different alarm thresholds, edit those constants
+  in the library and rebuild.
+</p>
+
+<table>
+  <tr><th>Constant</th><th>What it means</th></tr>
+  <tr>
+    <td><code>LOW_BATTERY_DIO_CHANNEL</code></td>
+    <td>The RoboRIO DIO channel used for the warning output.</td>
+  </tr>
+  <tr>
+    <td><code>POWER_DISTRIBUTION_CAN_ID</code></td>
+    <td>The CAN ID of your PDH or PDP.</td>
+  </tr>
+  <tr>
+    <td><code>POWER_DISTRIBUTION_MODULE_TYPE</code></td>
+    <td>Use <code>kRev</code> for a REV PDH and <code>kCTRE</code> for a CTRE PDP.</td>
+  </tr>
+  <tr>
+    <td><code>LOW_BATTERY_THRESHOLD_VOLTS</code></td>
+    <td>Below this effective voltage, the subsystem starts the warning pattern.</td>
+  </tr>
+  <tr>
+    <td><code>CONTINUOUS_ALARM_THRESHOLD_VOLTS</code></td>
+    <td>At or below this voltage, the subsystem switches from counted beeps to
+        continuous chirping.</td>
+  </tr>
+</table>
+
+<h3>Step 3 - Read useful values from code when you want them</h3>
+<p>
+  The subsystem already publishes current and resistance to NetworkTables, but
+  it also exposes getters so your own robot code can react or display data.
+</p>
+
+<table>
+  <tr><th>Method</th><th>What it gives you</th></tr>
+  <tr>
+    <td><code>getEffectiveBatteryVoltage()</code></td>
+    <td>The low-current "resting" battery voltage that the alarm logic uses.</td>
+  </tr>
+  <tr>
+    <td><code>getLatestMeasuredBatteryVoltage()</code></td>
+    <td>The latest raw battery voltage sample from WPILib.</td>
+  </tr>
+  <tr>
+    <td><code>getLatestTotalCurrentAmps()</code></td>
+    <td>The latest sampled total robot current from the PDH/PDP.</td>
+  </tr>
+  <tr>
+    <td><code>getAverageInternalResistanceOhms()</code></td>
+    <td>The running average resistance estimate collected from heavy-load samples.</td>
+  </tr>
+  <tr>
+    <td><code>isLowBatteryAlarmActive()</code></td>
+    <td>Whether the DIO output is currently in its "on" part of the pattern.</td>
+  </tr>
+  <tr>
+    <td><code>isContinuousAlarmMode()</code></td>
+    <td>Whether the battery is weak enough that the subsystem has entered the
+        continuous alarm mode.</td>
+  </tr>
+</table>
+
+<h2 id="alarm-patterns">What the Alarm Patterns Mean</h2>
+
+<p>
+  The warning pattern is intentionally easy to explain in the pits:
+</p>
+
+<table>
+  <tr><th>Battery condition</th><th>Alarm behavior</th></tr>
+  <tr>
+    <td>Effective voltage is at or above the low threshold</td>
+    <td>No alarm.</td>
+  </tr>
+  <tr>
+    <td>Effective voltage is below the low threshold but above the continuous threshold</td>
+    <td>A counted chirp every 5 seconds. The number of chirps is how many tenths
+        of a volt the battery is below the low threshold.</td>
+  </tr>
+  <tr>
+    <td>Effective voltage is at or below the continuous threshold</td>
+    <td>Continuous chirping.</td>
+  </tr>
+</table>
+
+<p>With the default thresholds of <code>12.3 V</code> and <code>11.9 V</code>:</p>
+
+<table>
+  <tr><th>Effective voltage</th><th>What students hear</th></tr>
+  <tr><td><code>12.25 V</code></td><td>1 chirp every 5 seconds</td></tr>
+  <tr><td><code>12.15 V</code></td><td>2 chirps every 5 seconds</td></tr>
+  <tr><td><code>12.00 V</code></td><td>3 chirps every 5 seconds</td></tr>
+  <tr><td><code>11.90 V</code> or below</td><td>Continuous chirping</td></tr>
+</table>
+
+<div class="callout callout-tip">
+  <strong>Why use effective voltage instead of raw voltage?</strong>
+  Raw voltage can sag every time the robot accelerates, shoots, or climbs.
+  Effective voltage is much closer to the "battery health" number students care
+  about when deciding whether to swap batteries before the next match.
+</div>
+
+<h2 id="examples">Full Examples</h2>
+
+<h3>Basic setup in RobotContainer</h3>
+<pre><code>import frc.kauaibots.subsystems.batterymonitor.BatteryMonitorSubsystem;
+
+public class RobotContainer {
+    private final BatteryMonitorSubsystem batteryMonitor =
+        new BatteryMonitorSubsystem();
+
+    public RobotContainer() {
+        configureBindings();
+    }
+}</code></pre>
+
+<h3>Publishing values to SmartDashboard</h3>
+<pre><code>import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
+
+public void publishBatteryTelemetry() {
+    SmartDashboard.putNumber(
+        "Battery/EffectiveVoltage",
+        batteryMonitor.getEffectiveBatteryVoltage());
+    SmartDashboard.putNumber(
+        "Battery/MeasuredVoltage",
+        batteryMonitor.getLatestMeasuredBatteryVoltage());
+    SmartDashboard.putNumber(
+        "Battery/TotalCurrentAmps",
+        batteryMonitor.getLatestTotalCurrentAmps());
+    SmartDashboard.putNumber(
+        "Battery/AvgInternalResistanceOhms",
+        batteryMonitor.getAverageInternalResistanceOhms());
+    SmartDashboard.putBoolean(
+        "Battery/ContinuousAlarm",
+        batteryMonitor.isContinuousAlarmMode());
+}</code></pre>
+
+<h3>Using the signal in decision-making code</h3>
+<pre><code>if (batteryMonitor.isContinuousAlarmMode()) {
+    DriverStation.reportWarning(
+        "Battery is too weak for another practice run. Swap it now.",
+        false);
+}</code></pre>
+
+<div class="callout callout-info">
+  <strong>Remember what is automatic and what is optional</strong>
+  The buzzer output and NetworkTables publishing happen automatically just by
+  constructing the subsystem. The getter methods are optional extras for your
+  own dashboard or pit-crew logic.
+</div>
+
+<h2 id="yearly">Updating for a New Season</h2>
+
+<p>
+  This library is intended to be reused year to year, but each branch still
+  tracks one WPILib season. The detailed update procedure is in the file
+  <code>HOW_TO_UPDATE_FOR_THE_CURRENT_YEAR.TXT</code> inside
+  <code>src/main/java/frc/kauaibots/subsystems/batterymonitor/</code>.
+</p>
+
+<p>The short version:</p>
+
+<ol class="step-list">
+  <li>Create a new branch for the new season (for example, branch <code>2027</code> from <code>2026</code>).</li>
+  <li>Install the new year's WPILib tools.</li>
+  <li>Use the WPILib importer or upgrade flow on this project to get refreshed Gradle files.</li>
+  <li>Update the WPILib year and version numbers in <code>settings.gradle</code> and <code>build.gradle</code>.</li>
+  <li>Run <code>./gradlew test</code> inside the BatteryMonitor folder.</li>
+  <li>Update the Robot project for the same season and verify that it still compiles while consuming this library through <code>includeBuild</code>.</li>
+</ol>
+
+</body>
+</html>
